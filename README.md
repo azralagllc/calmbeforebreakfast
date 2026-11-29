@@ -44,7 +44,7 @@ python3 scripts/new-note.py \
   --body path/to/body.md
 ```
 
-The script writes `notes/<slug>/index.html` from `_templates/note.html`, then updates `sitemap.xml`, `notes/index.html`, and `feed.xml`. Running it again for the same slug updates that note in place. Use only public-domain translations for quotations. Do not use em dashes or en dashes, and do not add health or medical claims.
+The script writes `notes/<slug>/index.html` from `_templates/note.html`, then updates `sitemap.xml`, `notes/index.html`, and `feed.xml`. Running it again for the same slug updates that note in place. Extra `##` headings stay in the unpacking section, and blockquotes are preserved. To publish a note with no public-domain quotation, pass `--no-quotation` and omit `--quote`, `--author`, `--work`, and `--translator`. Use only public-domain translations for quotations. Do not use em dashes or en dashes, and do not add health or medical claims.
 
 ## Before going live
 
