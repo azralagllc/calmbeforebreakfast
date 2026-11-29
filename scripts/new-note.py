@@ -192,6 +192,31 @@ def markdownish(text: str) -> str:
     return "\n          ".join(blocks)
 
 
+
+def normalize_quote_text(value: str) -> str:
+    text = html.unescape(re.sub(r"<[^>]+>", " ", value))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.strip('"').strip("'").strip()
+
+
+def strip_featured_blockquote(unpacking: str, quote: str) -> str:
+    """Drop a body blockquote that repeats the featured quotation."""
+    if not quote or not unpacking:
+        return unpacking
+    target = normalize_quote_text(quote)
+    pattern = re.compile(r"[ \t]*<blockquote>.*?</blockquote>\s*", re.S)
+
+    def repl(match: re.Match[str]) -> str:
+        body = match.group(0)
+        paragraphs = re.findall(r"<p>(.*?)</p>", body, re.S)
+        combined = normalize_quote_text(" ".join(paragraphs))
+        if combined == target:
+            return ""
+        return match.group(0)
+
+    return pattern.sub(repl, unpacking)
+
+
 def inline_format(text: str) -> str:
     parts: list[str] = []
     cursor = 0
@@ -587,6 +612,7 @@ def main() -> None:
         die(f"Body file not found: {args.body}")
 
     unpacking, try_this, related = parse_body(args.body.read_text(encoding="utf-8"))
+    unpacking = strip_featured_blockquote(unpacking, quote)
     related.extend(parse_related_lines("\n".join(args.related), "--related"))
 
     # Keep first occurrence of a slug if it shows up twice.
