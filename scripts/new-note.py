@@ -26,6 +26,10 @@ INLINE_RE = re.compile(
     r"\*\*(.+?)\*\*|\[([^\]]+)\]\((https://calmbeforebreakfast\.com/[^)]+)\)"
 )
 JSON_LD_RE = re.compile(r'<script type="application/ld\+json">.*?</script>', re.S)
+QUOTE_SECTION_RE = re.compile(
+    r'\n\s*<section class="note-quote"[^>]*>.*?</section>\s*',
+    re.S,
+)
 NOTES_START = "<!-- notes:start -->"
 NOTES_END = "<!-- notes:end -->"
 
@@ -82,14 +86,25 @@ def parse_related_lines(text: str, label: str) -> list[tuple[str, str]]:
     return items
 
 
+def strip_front_matter(text: str) -> str:
+    text = text.replace("\r\n", "\n")
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            text = text[end + 4 :]
+    return text.strip()
+
+
 def parse_body(text: str) -> tuple[str, str, list[tuple[str, str]]]:
-    text = text.replace("\r\n", "\n").strip()
+    text = strip_front_matter(text)
     if not text:
         die("The body file is empty.")
     reject_dashes("The body file", text)
 
     chunks = re.split(r"(?m)^##\s+", text)
-    unpacking_src = chunks[0].strip()
+    unpacking_parts: list[str] = []
+    if chunks[0].strip():
+        unpacking_parts.append(chunks[0].strip())
     try_src = ""
     related: list[tuple[str, str]] = []
 
@@ -102,11 +117,15 @@ def parse_body(text: str) -> tuple[str, str, list[tuple[str, str]]]:
         elif key in {"related", "related notes"}:
             related = parse_related_lines(rest, "Related notes")
         else:
-            die(
-                f"Unknown body heading {heading.strip()!r}. "
-                "Use '## Try this today' or '## Related'."
-            )
+            heading_text = heading.strip()
+            if not heading_text:
+                die("The body file has an empty heading.")
+            block = f"## {heading_text}"
+            if rest:
+                block = f"{block}\n\n{rest}"
+            unpacking_parts.append(block)
 
+    unpacking_src = "\n\n".join(unpacking_parts)
     if not unpacking_src:
         die("The body file needs an unpacking section before any headings.")
     if not try_src:
@@ -116,15 +135,61 @@ def parse_body(text: str) -> tuple[str, str, list[tuple[str, str]]]:
 
 
 def markdownish(text: str) -> str:
-    blocks = re.split(r"\n\s*\n", text.strip())
-    paragraphs: list[str] = []
-    for block in blocks:
-        paragraph = " ".join(line.strip() for line in block.splitlines() if line.strip())
-        if paragraph:
-            paragraphs.append(f"<p>{inline_format(paragraph)}</p>")
-    if not paragraphs:
+    lines = text.replace("\r\n", "\n").split("\n")
+    blocks: list[str] = []
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip():
+            i += 1
+            continue
+
+        heading = re.match(r"^##\s+(.*)$", lines[i])
+        if heading:
+            title = heading.group(1).strip()
+            if not title:
+                die("The body file has an empty heading.")
+            blocks.append(f"<h3>{inline_format(title)}</h3>")
+            i += 1
+            continue
+
+        if lines[i].lstrip().startswith(">"):
+            quote_lines: list[str] = []
+            while i < len(lines) and lines[i].lstrip().startswith(">"):
+                raw = lines[i].lstrip()[1:]
+                if raw.startswith(" "):
+                    raw = raw[1:]
+                quote_lines.append(raw)
+                i += 1
+            pieces = [line.strip() for line in quote_lines if line.strip()]
+            if not pieces:
+                die("A blockquote did not have any text.")
+            citation = ""
+            if len(pieces) > 1 and not pieces[-1].startswith(('"', "'")):
+                citation = pieces.pop()
+            inner = "\n          ".join(f"<p>{inline_format(piece)}</p>" for piece in pieces)
+            if citation:
+                inner += (
+                    "\n          <footer>\n            "
+                    f"<cite>{inline_format(citation)}</cite>\n          </footer>"
+                )
+            blocks.append(f"<blockquote>\n          {inner}\n        </blockquote>")
+            continue
+
+        para_lines: list[str] = []
+        while (
+            i < len(lines)
+            and lines[i].strip()
+            and not lines[i].lstrip().startswith(">")
+            and not re.match(r"^##\s+", lines[i])
+        ):
+            para_lines.append(lines[i].strip())
+            i += 1
+        paragraph = " ".join(para_lines)
+        blocks.append(f"<p>{inline_format(paragraph)}</p>")
+
+    if not blocks:
         die("A body section did not have any paragraphs.")
-    return "\n          ".join(paragraphs)
+    return "\n          ".join(blocks)
 
 
 def inline_format(text: str) -> str:
@@ -161,29 +226,31 @@ def build_json_ld(
     author: str,
     work: str,
     translator: str,
+    include_quotation: bool,
 ) -> str:
-    payload = {
-        "@context": "https://schema.org",
-        "@graph": [
-            {
-                "@type": "Article",
-                "@id": f"{SITE}/notes/{slug}/#article",
-                "headline": title,
-                "description": meta,
-                "url": f"{SITE}/notes/{slug}/",
-                "mainEntityOfPage": f"{SITE}/notes/{slug}/",
-                "datePublished": published.isoformat(),
-                "dateModified": modified.isoformat(),
-                "image": f"{SITE}/og.png",
-                "inLanguage": "en-US",
-                "isAccessibleForFree": True,
-                "author": {
-                    "@type": "Organization",
-                    "name": "Calm Before Breakfast",
-                    "url": f"{SITE}/",
-                },
-                "publisher": {"@id": f"{SITE}/#org"},
+    graph: list[dict] = [
+        {
+            "@type": "Article",
+            "@id": f"{SITE}/notes/{slug}/#article",
+            "headline": title,
+            "description": meta,
+            "url": f"{SITE}/notes/{slug}/",
+            "mainEntityOfPage": f"{SITE}/notes/{slug}/",
+            "datePublished": published.isoformat(),
+            "dateModified": modified.isoformat(),
+            "image": f"{SITE}/og.png",
+            "inLanguage": "en-US",
+            "isAccessibleForFree": True,
+            "author": {
+                "@type": "Organization",
+                "name": "Calm Before Breakfast",
+                "url": f"{SITE}/",
             },
+            "publisher": {"@id": f"{SITE}/#org"},
+        }
+    ]
+    if include_quotation:
+        graph.append(
             {
                 "@type": "Quotation",
                 "text": quote,
@@ -193,9 +260,9 @@ def build_json_ld(
                     "name": work,
                     "translator": {"@type": "Person", "name": translator},
                 },
-            },
-        ],
-    }
+            }
+        )
+    payload = {"@context": "https://schema.org", "@graph": graph}
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return f'<script type="application/ld+json">{serialized}</script>'
 
@@ -215,9 +282,13 @@ def render_page(
     unpacking: str,
     try_this: str,
     related: list[tuple[str, str]],
+    include_quotation: bool,
 ) -> str:
     if not JSON_LD_RE.search(template):
         die("The note template is missing its JSON-LD script tag.")
+
+    if include_quotation and not all((quote, author, work, translator)):
+        die("A quotation needs a quote, author, work, and translator.")
 
     page = JSON_LD_RE.sub(
         build_json_ld(
@@ -230,10 +301,17 @@ def render_page(
             author,
             work,
             translator,
+            include_quotation,
         ),
         template,
         count=1,
     )
+
+    if not include_quotation:
+        stripped, count = QUOTE_SECTION_RE.subn("\n\n      ", page, count=1)
+        if count != 1:
+            die("Could not remove the quote section from the note template.")
+        page = stripped
 
     # Fill template slots before inserting body copy, so a title or author
     # string cannot be rewritten inside the unpacking or try-this sections.
@@ -434,14 +512,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--modified",
         help="Last modified date, YYYY-MM-DD. Defaults to --date.",
     )
-    parser.add_argument("--quote", required=True, help="Public-domain quotation")
-    parser.add_argument("--author", required=True, help="Author of the quotation")
+    parser.add_argument("--quote", default="", help="Public-domain quotation")
+    parser.add_argument("--author", default="", help="Author of the quotation")
     parser.add_argument(
         "--work",
-        required=True,
+        default="",
         help='Work and book, for example "Meditations, Book II"',
     )
-    parser.add_argument("--translator", required=True, help="Translator of the quotation")
+    parser.add_argument("--translator", default="", help="Translator of the quotation")
+    parser.add_argument(
+        "--no-quotation",
+        action="store_true",
+        help="Skip the visible quote block and Quotation JSON-LD.",
+    )
     parser.add_argument(
         "--body",
         required=True,
@@ -463,13 +546,38 @@ def main() -> None:
     if not SLUG_RE.match(slug):
         die(f"Invalid slug {slug!r}. Use lowercase letters, numbers, and hyphens.")
 
+    include_quotation = not args.no_quotation
+    quote = args.quote.strip()
+    author = args.author.strip()
+    work = args.work.strip()
+    translator = args.translator.strip()
+    if include_quotation:
+        missing = [
+            name
+            for name, value in (
+                ("quote", quote),
+                ("author", author),
+                ("work", work),
+                ("translator", translator),
+            )
+            if not value
+        ]
+        if missing:
+            die(
+                "The "
+                + ", ".join(missing)
+                + " field(s) are required unless you pass --no-quotation."
+            )
+    elif any((quote, author, work, translator)):
+        die("Do not pass quote fields together with --no-quotation.")
+
     for label, value in {
         "title": args.title,
         "meta": args.meta,
-        "quote": args.quote,
-        "author": args.author,
-        "work": args.work,
-        "translator": args.translator,
+        "quote": quote,
+        "author": author,
+        "work": work,
+        "translator": translator,
     }.items():
         reject_dashes(label, value)
 
@@ -501,13 +609,14 @@ def main() -> None:
         meta=args.meta,
         published=published,
         modified=modified,
-        quote=args.quote,
-        author=args.author,
-        work=args.work,
-        translator=args.translator,
+        quote=quote,
+        author=author,
+        work=work,
+        translator=translator,
         unpacking=unpacking,
         try_this=try_this,
         related=related,
+        include_quotation=include_quotation,
     )
 
     dest_dir = NOTES_DIR / slug
